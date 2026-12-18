@@ -84,6 +84,78 @@ function messageText(content) {
   return parts.join('')
 }
 
+function appendAssistantContent(target, content) {
+  if (content === undefined || content === null || content === '') return
+  if (target.content === undefined || target.content === null || target.content === '') {
+    target.content = content
+    return
+  }
+  if (typeof target.content === 'string' && typeof content === 'string') {
+    target.content = `${target.content}\n\n${content}`
+    return
+  }
+  if (Array.isArray(target.content) && Array.isArray(content)) {
+    target.content = [...target.content, ...content]
+    return
+  }
+  target.content = `${messageText(target.content)}\n\n${messageText(content)}`
+}
+
+function hasMessageContent(content) {
+  if (typeof content === 'string') return content !== ''
+  if (Array.isArray(content)) return content.length > 0
+  return content !== undefined && content !== null
+}
+
+function sanitizeToolMessages(messages) {
+  const clean = []
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i]
+    if (!message || typeof message !== 'object') continue
+    if (message.role === 'tool') continue
+    if (message.role !== 'assistant' || !Array.isArray(message.tool_calls)) {
+      clean.push(message)
+      continue
+    }
+
+    const outputs = new Map()
+    let next = i + 1
+    while (next < messages.length && messages[next]?.role === 'tool') {
+      const output = messages[next]
+      const id = output.tool_call_id
+      if (typeof id === 'string' && id !== '' && !outputs.has(id)) outputs.set(id, output)
+      next += 1
+    }
+
+    const calls = []
+    const matchedOutputs = []
+    const seen = new Set()
+    for (const call of message.tool_calls) {
+      const id = call?.id
+      if (typeof id !== 'string' || id === '' || seen.has(id)) continue
+      const output = outputs.get(id)
+      if (!output) continue
+      seen.add(id)
+      calls.push(call)
+      matchedOutputs.push(output)
+    }
+
+    if (calls.length > 0) {
+      clean.push({
+        ...message,
+        content: hasMessageContent(message.content) ? message.content : null,
+        tool_calls: calls,
+      })
+      clean.push(...matchedOutputs)
+    } else if (hasMessageContent(message.content)) {
+      const { tool_calls: _dropped, ...rest } = message
+      clean.push(rest)
+    }
+    i = next - 1
+  }
+  return clean
+}
+
 function responsesToMessages(body) {
   const messages = []
   if (typeof body.instructions === 'string' && body.instructions.trim() !== '') {
@@ -100,8 +172,9 @@ function responsesToMessages(body) {
     if (type === 'message' || item.role) {
       const role = item.role || 'user'
       const content = item.content
+      let normalizedContent
       if (typeof content === 'string') {
-        messages.push({ role, content })
+        normalizedContent = content
       } else if (Array.isArray(content)) {
         const parts = []
         for (const part of content) {
@@ -115,9 +188,15 @@ function responsesToMessages(body) {
           }
         }
         const hasImage = parts.some(part => part.type === 'image_url')
-        messages.push({ role, content: hasImage ? parts : parts.map(part => part.text || '').join('') })
+        normalizedContent = hasImage ? parts : parts.map(part => part.text || '').join('')
       } else {
-        messages.push({ role, content: '' })
+        normalizedContent = ''
+      }
+      const last = messages[messages.length - 1]
+      if (role === 'assistant' && last?.role === 'assistant' && Array.isArray(last.tool_calls)) {
+        appendAssistantContent(last, normalizedContent)
+      } else {
+        messages.push({ role, content: normalizedContent })
       }
       continue
     }
@@ -125,10 +204,15 @@ function responsesToMessages(body) {
       const args = type === 'custom_tool_call'
         ? JSON.stringify({ input: item.input ?? '' })
         : (typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments ?? {}))
+      const originalName = typeof item.name === 'string' ? item.name : ''
+      const namespace = typeof item.namespace === 'string' && item.namespace !== '' ? item.namespace : ''
+      const functionName = type === 'function_call' && namespace && !originalName.startsWith(`${namespace}__`)
+        ? `${namespace}__${originalName}`
+        : originalName
       const toolCall = {
         id: item.call_id || item.id || `call_${Math.random().toString(36).slice(2, 10)}`,
         type: 'function',
-        function: { name: item.name || '', arguments: args },
+        function: { name: functionName, arguments: args },
       }
       const last = messages[messages.length - 1]
       if (last && last.role === 'assistant') {
@@ -147,7 +231,7 @@ function responsesToMessages(body) {
     }
     // reasoning items (opaque encrypted summaries) are not forwarded.
   }
-  return messages
+  return sanitizeToolMessages(messages)
 }
 
 /**

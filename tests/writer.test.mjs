@@ -19,6 +19,10 @@ test('ResponsesWriter emits text and function call output', () => {
   assert.ok(types.includes('response.output_text.delta'))
   assert.ok(types.includes('response.function_call_arguments.done'))
   assert.equal(types.at(-1), 'response.completed')
+  const doneItemTypes = events
+    .filter(entry => entry.event === 'response.output_item.done')
+    .map(entry => entry.payload.item.type)
+  assert.deepEqual(doneItemTypes, ['message', 'function_call'])
   const completed = events.at(-1).payload.response
   assert.equal(completed.status, 'completed')
   assert.equal(completed.output.length, 2)
@@ -39,4 +43,15 @@ test('ResponsesWriter can fail before completion', () => {
   assert.equal(events.at(-1).event, 'response.failed')
   assert.equal(events.at(-1).payload.response.status, 'failed')
   assert.equal(events.at(-1).payload.response.error.message, 'Authentication required')
+})
+
+test('ResponsesWriter replaces an empty tool call id with a valid generated id', () => {
+  const events = []
+  const writer = new ResponsesWriter({ request: { model: 'x' }, emit: (event, payload) => events.push({ event, payload }) })
+  writer.start()
+  writer.functionCall({ callId: '', name: 'exec_command', arguments: '{}' })
+  writer.finish()
+  const item = events.at(-1).payload.response.output[0]
+  assert.equal(item.type, 'function_call')
+  assert.match(item.call_id, /^call_[0-9a-f]+$/)
 })

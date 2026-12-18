@@ -137,7 +137,11 @@ Chat Completions 的 messages/tools，流式输出再转成 Responses SSE。这�
   最终回复 `TOOL_OK_123`。
 - 直接调用 `/v1/responses` 的工具闭环也已验证：模型返回 `function_call`，
   携带 `function_call_output` 的下一轮请求返回 `TOOL_OK_123`。
-- `npm test` 有 10 个测试：请求转换、工具 schema 转换、直连消息转换、Responses 事件写出和
+- 已修复 Codex 压缩会话后可能出现的工具历史错序：当响应同时包含助手文本和工具调用时，
+  `ResponsesWriter` 会先完成文本项再输出工具调用；直连转换会合并同一轮助手文本，
+  并丢弃无法配对的工具调用/结果残留，避免 WorkBuddy 返回 `11148 tool calls and
+  tool results do not match`。
+- `npm test` 有 14 个测试：请求转换、工具 schema 转换、直连消息转换、工具历史修复、Responses 事件写出和
   CC Switch 导入链接格式。
 - CC Switch 深链接参数的字段名与过滤规则已对照 v4.0.56 源码核对；本机未注册
   `ccswitch://` 协议时请用上面的手动新增供应商方式。

@@ -44,3 +44,52 @@ test('buildDirectChatBody converts custom tool calls to function-style input arg
   assert.deepEqual(JSON.parse(assistant.tool_calls[0].function.arguments), { input: '*** Begin Patch' })
   assert.equal(body.messages[2].role, 'tool')
 })
+
+test('buildDirectChatBody merges assistant text recorded between a tool call and its result', () => {
+  const request = {
+    model: 'x',
+    input: [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'run it' }] },
+      { type: 'function_call', call_id: 'call_1', name: 'exec_command', arguments: '{"cmd":"echo hi"}' },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Running the command.' }] },
+      { type: 'function_call_output', call_id: 'call_1', output: 'hi' },
+    ],
+  }
+  const { body } = buildDirectChatBody(request)
+  assert.deepEqual(body.messages.map(message => message.role), ['user', 'assistant', 'tool'])
+  assert.equal(body.messages[1].content, 'Running the command.')
+  assert.equal(body.messages[1].tool_calls[0].id, 'call_1')
+  assert.equal(body.messages[2].tool_call_id, 'call_1')
+})
+
+test('buildDirectChatBody drops unmatched tool records while keeping assistant text', () => {
+  const request = {
+    model: 'x',
+    input: [
+      { type: 'message', role: 'user', content: 'old request' },
+      { type: 'function_call', call_id: 'missing_result', name: 'exec_command', arguments: '{}' },
+      { type: 'message', role: 'assistant', content: 'The command did not finish.' },
+      { type: 'function_call_output', call_id: 'orphan_result', output: 'stale output' },
+      { type: 'message', role: 'user', content: 'continue' },
+    ],
+  }
+  const { body } = buildDirectChatBody(request)
+  assert.deepEqual(body.messages.map(message => message.role), ['user', 'assistant', 'user'])
+  assert.equal(body.messages[1].content, 'The command did not finish.')
+  assert.equal(body.messages[1].tool_calls, undefined)
+  assert.ok(body.messages.every(message => message.role !== 'tool'))
+})
+
+test('buildDirectChatBody restores namespaced tool names in conversation history', () => {
+  const request = {
+    model: 'x',
+    input: [
+      { type: 'message', role: 'user', content: 'check goal' },
+      { type: 'function_call', call_id: 'g1', namespace: 'goals', name: 'get_goal', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'g1', output: '{}' },
+    ],
+  }
+  const { body } = buildDirectChatBody(request)
+  assert.equal(body.messages[1].tool_calls[0].function.name, 'goals__get_goal')
+  assert.equal(body.messages[2].tool_call_id, 'g1')
+})

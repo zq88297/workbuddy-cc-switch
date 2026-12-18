@@ -226,6 +226,30 @@ export class ResponsesWriter {
     return this.message
   }
 
+  finishMessage() {
+    if (this.message === undefined) return
+    const m = this.message
+    this.message = undefined
+    this.emit('response.output_text.done', {
+      item_id: m.id, output_index: m.outputIndex, content_index: 0, text: m.text, logprobs: [],
+    })
+    this.emit('response.content_part.done', {
+      item_id: m.id,
+      output_index: m.outputIndex,
+      content_index: 0,
+      part: { type: 'output_text', text: m.text, annotations: [] },
+    })
+    const item = {
+      id: m.id,
+      type: 'message',
+      status: 'completed',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: m.text, annotations: [] }],
+    }
+    this.emit('response.output_item.done', { output_index: m.outputIndex, item })
+    this.doneItems.push({ outputIndex: m.outputIndex, item })
+  }
+
   textDelta(delta) {
     if (typeof delta !== 'string' || delta === '') return
     const message = this.ensureMessage()
@@ -240,10 +264,11 @@ export class ResponsesWriter {
   }
 
   functionCall({ callId, name, namespace, arguments: args }) {
+    this.finishMessage()
     const outputIndex = this.outputIndexCounter++
     const itemId = newId('fc')
     const argumentsText = typeof args === 'string' ? args : JSON.stringify(args ?? {})
-    const toolCallId = callId ?? newId('call')
+    const toolCallId = callId || newId('call')
     this.emit('response.output_item.added', {
       output_index: outputIndex,
       item: {
@@ -280,10 +305,11 @@ export class ResponsesWriter {
   }
 
   customToolCall({ callId, name, input }) {
+    this.finishMessage()
     const outputIndex = this.outputIndexCounter++
     const itemId = newId('ctc')
     const inputText = typeof input === 'string' ? input : JSON.stringify(input ?? '')
-    const toolCallId = callId ?? newId('call')
+    const toolCallId = callId || newId('call')
     this.emit('response.output_item.added', {
       output_index: outputIndex,
       item: { id: itemId, type: 'custom_tool_call', status: 'in_progress', call_id: toolCallId, name, input: '' },
@@ -306,27 +332,7 @@ export class ResponsesWriter {
     if (this.finished) return
     this.finished = true
     if (!this.started) this.start()
-    if (this.message !== undefined) {
-      const m = this.message
-      this.emit('response.output_text.done', {
-        item_id: m.id, output_index: m.outputIndex, content_index: 0, text: m.text, logprobs: [],
-      })
-      this.emit('response.content_part.done', {
-        item_id: m.id,
-        output_index: m.outputIndex,
-        content_index: 0,
-        part: { type: 'output_text', text: m.text, annotations: [] },
-      })
-      const item = {
-        id: m.id,
-        type: 'message',
-        status: 'completed',
-        role: 'assistant',
-        content: [{ type: 'output_text', text: m.text, annotations: [] }],
-      }
-      this.emit('response.output_item.done', { output_index: m.outputIndex, item })
-      this.doneItems.push({ outputIndex: m.outputIndex, item })
-    }
+    this.finishMessage()
     const output = [...this.doneItems].sort((a, b) => a.outputIndex - b.outputIndex).map(entry => entry.item)
     const normalizedUsage = normalizeSdkUsage(usage) ?? {
       input_tokens: 0,
